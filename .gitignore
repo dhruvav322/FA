@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+frontend/node_modules/
+.venv/
+env/
+venv/
+ENV/
+
+# Production
+dist/
+frontend/dist/
+build/
+
+# Logs
+*.log
+backend.log
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+api/__pycache__/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Vercel
+.vercel
+/api/.vercel
+
+# Data
+sample_data.csv

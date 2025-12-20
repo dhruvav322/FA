@@ -1,0 +1,9 @@
+.git
+node_modules
+dist
+.env
+backend.log
+api/__pycache__
+frontend/node_modules
+frontend/dist
+sample_data.csv

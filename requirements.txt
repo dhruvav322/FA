@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+pandas
+openpyxl
+factor-analyzer
+pingouin
+numpy
+python-multipart
+scipy

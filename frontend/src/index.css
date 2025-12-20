@@ -1,0 +1,146 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --primary: #0d9488;
+  --secondary: #6366f1;
+  --slate-900: #0f172a;
+}
+
+body {
+  @apply bg-slate-50 text-slate-900 antialiased overflow-x-hidden;
+  @apply dark:bg-slate-950 dark:text-slate-50;
+  font-family: 'Inter', sans-serif;
+  letter-spacing: -0.01em;
+}
+
+.glass-card {
+  @apply bg-white border border-slate-100 shadow-xl rounded-[2.5rem];
+  @apply dark:bg-slate-900/50 dark:border-slate-800 dark:shadow-2xl dark:shadow-black/20 dark:backdrop-blur-xl;
+  transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.glass-card:hover {
+  @apply shadow-2xl border-slate-200;
+  @apply dark:border-slate-700 dark:bg-slate-900/80;
+  transform: translateY(-4px);
+}
+
+/* Custom Selection Teal */
+::selection {
+  background: rgba(13, 148, 136, 0.2);
+  color: #0d9488;
+}
+
+/* Scrollbar Refinement */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  @apply bg-slate-200 rounded-full hover:bg-slate-300 transition-colors;
+}
+
+/* Typography Refinements */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  @apply tracking-tight;
+}
+
+.font-mono {
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.8s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Slider Custom Styling */
+input[type="range"] {
+  @apply h-1.5 bg-slate-100 rounded-full outline-none;
+  -webkit-appearance: none;
+}
+
+.no-print {
+  @media print {
+    display: none !important;
+  }
+}
+
+@media print {
+
+  .no-print,
+  aside,
+  button,
+  .lucide {
+    display: none !important;
+  }
+
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: visible !important;
+  }
+
+  .glass-card {
+    border: 1px solid #e2e8f0 !important;
+    background: white !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+    margin-bottom: 30px;
+    padding: 20px !important;
+  }
+
+  body {
+    background: white !important;
+    color: black !important;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    color: black !important;
+  }
+
+  .recharts-responsive-container {
+    width: 100% !important;
+    height: 400px !important;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  @apply w-5 h-5 bg-teal-600 rounded-full border-[3px] border-white shadow-lg cursor-pointer transition-transform hover:scale-110 active:scale-95;
+  -webkit-appearance: none;
+}
