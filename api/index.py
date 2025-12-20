@@ -4,25 +4,13 @@ import pandas as pd
 import numpy as np
 from factor_analyzer import FactorAnalyzer
 from factor_analyzer.factor_analyzer import calculate_bartlett_sphericity, calculate_kmo
+import pingouin as pg
 import io
 import json
 import logging
 import traceback
 from scipy import stats
 from datetime import datetime
-
-def calculate_cronbach_alpha(df):
-    """
-    Manually calculates Cronbach's alpha to remove heavy dependencies.
-    Formula: alpha = (k / (k - 1)) * (1 - sum(item_vars) / total_var)
-    """
-    k = df.shape[1]
-    if k < 2: return 0.0
-    item_vars = df.var(ddof=1).sum()
-    total_var = df.sum(axis=1).var(ddof=1)
-    if total_var == 0: return 0.0
-    alpha = (k / (k - 1)) * (1 - (item_vars / total_var))
-    return float(alpha)
 
 # Setup logging
 logging.basicConfig(level=logging.INFO)
@@ -155,7 +143,7 @@ def parallel_analysis(data, n_sim=20):
         sim_eigenvalues.append(ev)
     return np.mean(sim_eigenvalues, axis=0).tolist()
 
-@app.post("/api/analyze")
+@app.post("/analyze")
 async def analyze_data(
     file: UploadFile = File(...),
     rotation: str = Form("promax"),
@@ -265,7 +253,8 @@ async def analyze_data(
                 })
 
             # 4. Reliability (Cronbach's Alpha)
-            alpha = calculate_cronbach_alpha(df_numeric)
+            alpha_res = pg.cronbach_alpha(data=df_numeric)
+            alpha = float(alpha_res[0])
             
             # 5. Item-Level Reliability Analysis
             item_reliability = []
@@ -273,7 +262,8 @@ async def analyze_data(
                 # Alpha if item deleted
                 df_temp = df_numeric.drop(columns=[col])
                 if df_temp.shape[1] >= 2:
-                    temp_alpha = calculate_cronbach_alpha(df_temp)
+                    temp_alpha_res = pg.cronbach_alpha(data=df_temp)
+                    temp_alpha = float(temp_alpha_res[0])
                 else:
                     temp_alpha = 0.0
                 

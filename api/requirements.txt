@@ -1,7 +1,0 @@
-fastapi
-pandas
-openpyxl
-factor-analyzer
-numpy
-python-multipart
-scipy
