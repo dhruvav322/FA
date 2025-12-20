@@ -143,7 +143,7 @@ def parallel_analysis(data, n_sim=20):
         sim_eigenvalues.append(ev)
     return np.mean(sim_eigenvalues, axis=0).tolist()
 
-@app.post("/analyze")
+@app.post("/api/analyze")
 async def analyze_data(
     file: UploadFile = File(...),
     rotation: str = Form("promax"),
