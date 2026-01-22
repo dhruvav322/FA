@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import traceback
+import asyncio
 from scipy import stats
 from datetime import datetime
 
@@ -143,6 +144,182 @@ def parallel_analysis(data, n_sim=20):
         sim_eigenvalues.append(ev)
     return np.mean(sim_eigenvalues, axis=0).tolist()
 
+
+def _analyze_data_sync(df: pd.DataFrame, rotation: str, n_factors: int, selected_columns: str, imputation_strategy: str):
+    # Filter by selected columns if provided
+    cols = json.loads(selected_columns)
+    if cols:
+        df = df[cols]
+
+    # Data Cleaning
+    initial_rows = len(df)
+    df_numeric = df.select_dtypes(include=[np.number])
+
+    # 1. Handle Missing Values
+    missing_count = df_numeric.isnull().sum().sum()
+    if imputation_strategy == "mean":
+        df_numeric = df_numeric.fillna(df_numeric.mean())
+    elif imputation_strategy == "median":
+        df_numeric = df_numeric.fillna(df_numeric.median())
+    else:
+        df_numeric = df_numeric.dropna()
+
+    rows_after_imputation = len(df_numeric)
+
+    # 2. Straight-lining Detection (Low variance responses)
+    # Any row where the standard deviation across columns is 0 (exact same answer for all items)
+    straight_liner_mask = df_numeric.std(axis=1) == 0
+    straight_liner_count = int(straight_liner_mask.sum())
+    df_numeric = df_numeric[~straight_liner_mask]
+
+    # 3. Outlier Detection (Z-score > 3)
+    outlier_mask = (np.abs(stats.zscore(df_numeric)) > 3).any(axis=1)
+    outlier_count = int(outlier_mask.sum())
+    df_numeric = df_numeric[~outlier_mask]
+
+    rows_final = len(df_numeric)
+
+    if df_numeric.shape[1] < 2:
+        raise HTTPException(status_code=400, detail="Insufficient numeric columns (at least 2 required).")
+
+    # Check for zero variance
+    if any(df_numeric.var() == 0):
+        zero_var_cols = df_numeric.columns[df_numeric.var() == 0].tolist()
+        raise HTTPException(status_code=400, detail=f"Columns {zero_var_cols} have zero variance. Please exclude them.")
+
+    cleaning_report = {
+        "initial_rows": initial_rows,
+        "processed_rows": rows_final,
+        "dropped_missing": int(initial_rows - rows_after_imputation) if imputation_strategy == "drop" else 0,
+        "imputed_values": int(missing_count) if imputation_strategy != "drop" else 0,
+        "outliers_removed": outlier_count,
+        "straight_liners_removed": straight_liner_count,
+        "strategy": imputation_strategy
+    }
+
+    # 1. Adequacy
+    try:
+        chi_square, p_value = calculate_bartlett_sphericity(df_numeric)
+        _, kmo_model = calculate_kmo(df_numeric)
+    except Exception as e:
+        logger.error(f"Adequacy tests failed: {str(e)}")
+        p_value = 1.0 # Default fallback
+        kmo_model = 0.0
+
+    # ... (rest of the logic remains the same)
+    # Wrap everything in a general try block for better error response
+    try:
+        # 2. Suggested Factors (MAP and PA)
+        suggested_map, map_vals = velicer_map(df_numeric)
+        
+        # Simple FA for eigenvalues
+        fa_basic = FactorAnalyzer(rotation=None)
+        fa_basic.fit(df_numeric)
+        real_ev, _ = fa_basic.get_eigenvalues()
+        
+        sim_ev = parallel_analysis(df_numeric)
+        suggested_pa = sum(1 for r, s in zip(real_ev, sim_ev) if r > s)
+        
+        final_n_factors = n_factors if n_factors > 0 else max(1, suggested_pa)
+
+        # 3. Factor Analysis
+        fa = FactorAnalyzer(n_factors=final_n_factors, rotation=rotation)
+        fa.fit(df_numeric)
+        
+        loadings = fa.loadings_
+        items = df_numeric.columns.tolist()
+        factors = [f"Factor {i+1}" for i in range(final_n_factors)]
+        
+        var_stats = fa.get_factor_variance()
+        variance_table = []
+        for i in range(final_n_factors):
+            variance_table.append({
+                "factor": factors[i],
+                "ss_loadings": float(var_stats[0][i]),
+                "proportion": float(var_stats[1][i]),
+                "cumulative": float(var_stats[2][i])
+            })
+
+        # 4. Reliability (Cronbach's Alpha)
+        alpha_res = pg.cronbach_alpha(data=df_numeric)
+        alpha = float(alpha_res[0])
+        
+        # 5. Item-Level Reliability Analysis
+        item_reliability = []
+        for col in df_numeric.columns:
+            # Alpha if item deleted
+            df_temp = df_numeric.drop(columns=[col])
+            if df_temp.shape[1] >= 2:
+                temp_alpha_res = pg.cronbach_alpha(data=df_temp)
+                temp_alpha = float(temp_alpha_res[0])
+            else:
+                temp_alpha = 0.0
+            
+            # Corrected Item-Total Correlation
+            # correlation between item and total of other items
+            item_data = df_numeric[col]
+            total_other = df_numeric.drop(columns=[col]).sum(axis=1)
+            item_total_corr = np.corrcoef(item_data, total_other)[0, 1]
+            
+            item_reliability.append({
+                "item": col,
+                "alpha_if_deleted": temp_alpha,
+                "item_total_correlation": float(item_total_corr)
+            })
+
+        # 6. Audit Log Generation
+        audit_log = [
+            {"step": "File Ingestion", "detail": f"Loaded dataset with {initial_rows} rows."},
+            {"step": "Schema Validation", "detail": f"Targeting {len(df_numeric.columns)} numeric variables."},
+            {"step": "Missing Value Handling", "detail": f"Used {imputation_strategy} strategy. Processed {missing_count} null points."},
+            {"step": "Straight-lining Check", "detail": f"Identified and removed {straight_liner_count} low-variance respondents."},
+            {"step": "Outlier Filter", "detail": f"Z-score > 3 threshold applied. {outlier_count} respondents removed."},
+            {"step": "Sample Adequacy", "detail": f"KMO observed at {kmo_model:.3f}."},
+            {"step": "Mathematical Extraction", "detail": f"Completed {rotation} rotation for {final_n_factors} factors."}
+        ]
+
+        return {
+            "stats": {
+                "kmo": float(kmo_model),
+                "bartlett_p": float(p_value),
+                "cronbach_alpha": alpha
+            },
+            "recommendation": {
+                "map_suggested": suggested_map,
+                "pa_suggested": suggested_pa,
+                "best_estimate": max(suggested_map, suggested_pa)
+            },
+            "scree_plot": {
+                "real": real_ev.tolist(),
+                "simulated": sim_ev,
+                "labels": [i+1 for i in range(len(real_ev))]
+            },
+            "loadings": {
+                "matrix": loadings.tolist(),
+                "items": items,
+                "factors": factors
+            },
+            "variance": variance_table,
+            "cleaning_report": cleaning_report,
+            "item_reliability": item_reliability,
+            "audit_log": audit_log,
+            "ai_report": generate_ai_report(
+                {"kmo": kmo_model, "bartlett_p": p_value, "cronbach_alpha": alpha},
+                {"best_estimate": final_n_factors, "map_suggested": suggested_map, "pa_suggested": suggested_pa},
+                loadings.tolist(),
+                items,
+                factors,
+                variance_table,
+                cleaning_report
+            ),
+            "timestamp": datetime.now().isoformat()
+        }
+    except Exception as e:
+        logger.error(f"Computation error: {str(e)}")
+        logger.error(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=f"Computational error: {str(e)}")
+
+
 @app.post("/analyze")
 async def analyze_data(
     file: UploadFile = File(...),
@@ -158,178 +335,17 @@ async def analyze_data(
         else:
             df = pd.read_excel(io.BytesIO(contents))
 
-        # Filter by selected columns if provided
-        cols = json.loads(selected_columns)
-        if cols:
-            df = df[cols]
-        
-        # Data Cleaning
-        initial_rows = len(df)
-        df_numeric = df.select_dtypes(include=[np.number])
-        
-        # 1. Handle Missing Values
-        missing_count = df_numeric.isnull().sum().sum()
-        if imputation_strategy == "mean":
-            df_numeric = df_numeric.fillna(df_numeric.mean())
-        elif imputation_strategy == "median":
-            df_numeric = df_numeric.fillna(df_numeric.median())
-        else:
-            df_numeric = df_numeric.dropna()
-        
-        rows_after_imputation = len(df_numeric)
-        
-        # 2. Straight-lining Detection (Low variance responses)
-        # Any row where the standard deviation across columns is 0 (exact same answer for all items)
-        straight_liner_mask = df_numeric.std(axis=1) == 0
-        straight_liner_count = int(straight_liner_mask.sum())
-        df_numeric = df_numeric[~straight_liner_mask]
-        
-        # 3. Outlier Detection (Z-score > 3)
-        outlier_mask = (np.abs(stats.zscore(df_numeric)) > 3).any(axis=1)
-        outlier_count = int(outlier_mask.sum())
-        df_numeric = df_numeric[~outlier_mask]
-        
-        rows_final = len(df_numeric)
-
-        if df_numeric.shape[1] < 2:
-            raise HTTPException(status_code=400, detail="Insufficient numeric columns (at least 2 required).")
-        
-        # Check for zero variance
-        if any(df_numeric.var() == 0):
-            zero_var_cols = df_numeric.columns[df_numeric.var() == 0].tolist()
-            raise HTTPException(status_code=400, detail=f"Columns {zero_var_cols} have zero variance. Please exclude them.")
-
-        cleaning_report = {
-            "initial_rows": initial_rows,
-            "processed_rows": rows_final,
-            "dropped_missing": int(initial_rows - rows_after_imputation) if imputation_strategy == "drop" else 0,
-            "imputed_values": int(missing_count) if imputation_strategy != "drop" else 0,
-            "outliers_removed": outlier_count,
-            "straight_liners_removed": straight_liner_count,
-            "strategy": imputation_strategy
-        }
-
-        # 1. Adequacy
-        try:
-            chi_square, p_value = calculate_bartlett_sphericity(df_numeric)
-            _, kmo_model = calculate_kmo(df_numeric)
-        except Exception as e:
-            logger.error(f"Adequacy tests failed: {str(e)}")
-            p_value = 1.0 # Default fallback
-            kmo_model = 0.0
-
-        # ... (rest of the logic remains the same)
-        # Wrap everything in a general try block for better error response
-        try:
-            # 2. Suggested Factors (MAP and PA)
-            suggested_map, map_vals = velicer_map(df_numeric)
-            
-            # Simple FA for eigenvalues
-            fa_basic = FactorAnalyzer(rotation=None)
-            fa_basic.fit(df_numeric)
-            real_ev, _ = fa_basic.get_eigenvalues()
-            
-            sim_ev = parallel_analysis(df_numeric)
-            suggested_pa = sum(1 for r, s in zip(real_ev, sim_ev) if r > s)
-            
-            final_n_factors = n_factors if n_factors > 0 else max(1, suggested_pa)
-
-            # 3. Factor Analysis
-            fa = FactorAnalyzer(n_factors=final_n_factors, rotation=rotation)
-            fa.fit(df_numeric)
-            
-            loadings = fa.loadings_
-            items = df_numeric.columns.tolist()
-            factors = [f"Factor {i+1}" for i in range(final_n_factors)]
-            
-            var_stats = fa.get_factor_variance()
-            variance_table = []
-            for i in range(final_n_factors):
-                variance_table.append({
-                    "factor": factors[i],
-                    "ss_loadings": float(var_stats[0][i]),
-                    "proportion": float(var_stats[1][i]),
-                    "cumulative": float(var_stats[2][i])
-                })
-
-            # 4. Reliability (Cronbach's Alpha)
-            alpha_res = pg.cronbach_alpha(data=df_numeric)
-            alpha = float(alpha_res[0])
-            
-            # 5. Item-Level Reliability Analysis
-            item_reliability = []
-            for col in df_numeric.columns:
-                # Alpha if item deleted
-                df_temp = df_numeric.drop(columns=[col])
-                if df_temp.shape[1] >= 2:
-                    temp_alpha_res = pg.cronbach_alpha(data=df_temp)
-                    temp_alpha = float(temp_alpha_res[0])
-                else:
-                    temp_alpha = 0.0
-                
-                # Corrected Item-Total Correlation
-                # correlation between item and total of other items
-                item_data = df_numeric[col]
-                total_other = df_numeric.drop(columns=[col]).sum(axis=1)
-                item_total_corr = np.corrcoef(item_data, total_other)[0, 1]
-                
-                item_reliability.append({
-                    "item": col,
-                    "alpha_if_deleted": temp_alpha,
-                    "item_total_correlation": float(item_total_corr)
-                })
-
-            # 6. Audit Log Generation
-            audit_log = [
-                {"step": "File Ingestion", "detail": f"Loaded dataset with {initial_rows} rows."},
-                {"step": "Schema Validation", "detail": f"Targeting {len(df_numeric.columns)} numeric variables."},
-                {"step": "Missing Value Handling", "detail": f"Used {imputation_strategy} strategy. Processed {missing_count} null points."},
-                {"step": "Straight-lining Check", "detail": f"Identified and removed {straight_liner_count} low-variance respondents."},
-                {"step": "Outlier Filter", "detail": f"Z-score > 3 threshold applied. {outlier_count} respondents removed."},
-                {"step": "Sample Adequacy", "detail": f"KMO observed at {kmo_model:.3f}."},
-                {"step": "Mathematical Extraction", "detail": f"Completed {rotation} rotation for {final_n_factors} factors."}
-            ]
-
-            return {
-                "stats": {
-                    "kmo": float(kmo_model),
-                    "bartlett_p": float(p_value),
-                    "cronbach_alpha": alpha
-                },
-                "recommendation": {
-                    "map_suggested": suggested_map,
-                    "pa_suggested": suggested_pa,
-                    "best_estimate": max(suggested_map, suggested_pa)
-                },
-                "scree_plot": {
-                    "real": real_ev.tolist(),
-                    "simulated": sim_ev,
-                    "labels": [i+1 for i in range(len(real_ev))]
-                },
-                "loadings": {
-                    "matrix": loadings.tolist(),
-                    "items": items,
-                    "factors": factors
-                },
-                "variance": variance_table,
-                "cleaning_report": cleaning_report,
-                "item_reliability": item_reliability,
-                "audit_log": audit_log,
-                "ai_report": generate_ai_report(
-                    {"kmo": kmo_model, "bartlett_p": p_value, "cronbach_alpha": alpha},
-                    {"best_estimate": final_n_factors, "map_suggested": suggested_map, "pa_suggested": suggested_pa},
-                    loadings.tolist(),
-                    items,
-                    factors,
-                    variance_table,
-                    cleaning_report
-                ),
-                "timestamp": datetime.now().isoformat()
-            }
-        except Exception as e:
-            logger.error(f"Computation error: {str(e)}")
-            logger.error(traceback.format_exc())
-            raise HTTPException(status_code=500, detail=f"Computational error: {str(e)}")
+        loop = asyncio.get_event_loop()
+        result = await loop.run_in_executor(
+            None,
+            _analyze_data_sync,
+            df,
+            rotation,
+            n_factors,
+            selected_columns,
+            imputation_strategy
+        )
+        return result
 
     except HTTPException as he:
         raise he
